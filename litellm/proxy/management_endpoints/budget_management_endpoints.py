@@ -13,8 +13,9 @@ All /budget management endpoints
 
 #### BUDGET TABLE MANAGEMENT ####
 import math
+from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from litellm.proxy.common_utils.timezone_utils import get_budget_reset_time
 from litellm.proxy._types import *
@@ -305,6 +306,28 @@ async def budget_settings(
     dependencies=[Depends(user_api_key_auth)],
 )
 async def list_budget(
+    return_paginated: bool = Query(
+        default=False,
+        description="When true, return paginated response metadata with budgets",
+    ),
+    page: int = Query(default=1, ge=1, description="Page number for pagination"),
+    page_size: int = Query(
+        default=50,
+        ge=1,
+        le=100,
+        description="Number of budgets per page (max 100)",
+    ),
+    search: Optional[str] = Query(
+        default=None, description="Case-insensitive partial match for budget_id"
+    ),
+    sort_by: Optional[str] = Query(
+        default=None,
+        description="Sort column: updated_at, created_at, budget_id, max_budget, tpm_limit, rpm_limit",
+    ),
+    sort_order: Optional[str] = Query(
+        default="desc",
+        description="Sort order: asc or desc",
+    ),
     user_api_key_dict: UserAPIKeyAuth = Depends(user_api_key_auth),
 ):
     """List all the created budgets in proxy db. Used on Admin UI."""
@@ -327,9 +350,71 @@ async def list_budget(
             },
         )
 
-    response = await prisma_client.db.litellm_budgettable.find_many()
+    # Backward compatible path: preserve legacy response format if pagination isn't requested.
+    if not return_paginated:
+        response = await prisma_client.db.litellm_budgettable.find_many()
+        return response
 
-    return response
+    valid_sort_fields = {
+        "updated_at",
+        "created_at",
+        "budget_id",
+        "max_budget",
+        "tpm_limit",
+        "rpm_limit",
+    }
+    valid_sort_orders = {"asc", "desc"}
+
+    if sort_by is not None and sort_by not in valid_sort_fields:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": f"Invalid sort_by value: {sort_by}. Allowed values: {sorted(valid_sort_fields)}"
+            },
+        )
+
+    if sort_order is not None and sort_order.lower() not in valid_sort_orders:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": f"Invalid sort_order value: {sort_order}. Allowed values: {sorted(valid_sort_orders)}"
+            },
+        )
+
+    where_conditions: Dict[str, Any] = {}
+    if search is not None and search.strip():
+        where_conditions["budget_id"] = {
+            "contains": search.strip(),
+            "mode": "insensitive",
+        }
+
+    normalized_sort_by = sort_by or "updated_at"
+    normalized_sort_order = (sort_order or "desc").lower()
+
+    # Add a deterministic tiebreaker to prevent row jitter while paging.
+    order = [{normalized_sort_by: normalized_sort_order}]
+    if normalized_sort_by != "budget_id":
+        order.append({"budget_id": normalized_sort_order})
+
+    skip = (page - 1) * page_size
+    total_count = await prisma_client.db.litellm_budgettable.count(
+        where=where_conditions
+    )
+    budgets = await prisma_client.db.litellm_budgettable.find_many(
+        where=where_conditions,
+        order=order,
+        skip=skip,
+        take=page_size,
+    )
+    total_pages = -(-total_count // page_size) if total_count > 0 else 0
+
+    return {
+        "budgets": budgets,
+        "total": total_count,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
 
 
 @router.post(
