@@ -4581,6 +4581,73 @@ export const getBudgetList = async (accessToken: string) => {
     throw error;
   }
 };
+
+export type BudgetSortBy = "updated_at" | "created_at" | "budget_id" | "max_budget" | "tpm_limit" | "rpm_limit";
+
+export type BudgetSortOrder = "asc" | "desc";
+
+export interface BudgetListParams {
+  page: number;
+  page_size: number;
+  search?: string | null;
+  sort_by?: BudgetSortBy | null;
+  sort_order?: BudgetSortOrder | null;
+}
+
+export interface BudgetListResponse {
+  budgets: any[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export const getBudgetListPaginated = async (
+  accessToken: string,
+  params: BudgetListParams,
+): Promise<BudgetListResponse> => {
+  try {
+    let url = proxyBaseUrl ? `${proxyBaseUrl}/budget/list` : `/budget/list`;
+    const queryParams = new URLSearchParams();
+    queryParams.append("return_paginated", "true");
+    queryParams.append("page", String(params.page));
+    queryParams.append("page_size", String(params.page_size));
+
+    if (params.search && params.search.trim().length > 0) {
+      queryParams.append("search", params.search.trim());
+    }
+    if (params.sort_by) {
+      queryParams.append("sort_by", params.sort_by);
+    }
+    if (params.sort_order) {
+      queryParams.append("sort_order", params.sort_order);
+    }
+
+    url += `?${queryParams.toString()}`;
+
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        [globalLitellmHeaderName]: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      const errorMessage = deriveErrorMessage(errorData);
+      handleError(errorMessage);
+      throw new Error(errorMessage);
+    }
+
+    const data = await response.json();
+    return data;
+  } catch (error) {
+    console.error("Failed to get paginated budgets:", error);
+    throw error;
+  }
+};
+
 export const getBudgetSettings = async (accessToken: string) => {
   /**
    * Get all configurable params for setting a budget

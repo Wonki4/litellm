@@ -24,6 +24,8 @@ def client_and_mocks(monkeypatch):
     mock_table = MagicMock()
     mock_table.create = AsyncMock(side_effect=lambda *, data: data)
     mock_table.update = AsyncMock(side_effect=lambda *, where, data: {**where, **data})
+    mock_table.find_many = AsyncMock(return_value=[])
+    mock_table.count = AsyncMock(return_value=0)
 
     mock_prisma.db = types.SimpleNamespace(
         litellm_budgettable=mock_table,
@@ -265,3 +267,93 @@ async def test_new_budget_invalid_model_max_budget(client_and_mocks, monkeypatch
     assert resp.status_code in (400, 422), resp.text
     detail = resp.json()["detail"]
     assert "model_max_budget" in str(detail) or "dictionary" in str(detail).lower()
+
+
+@pytest.mark.asyncio
+async def test_list_budget_non_paginated_returns_legacy_list(client_and_mocks):
+    client, _, mock_table = client_and_mocks
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_id="admin_user",
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+    )
+    mock_table.find_many = AsyncMock(return_value=[{"budget_id": "budget_1"}])
+
+    resp = client.get("/budget/list")
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == [{"budget_id": "budget_1"}]
+    mock_table.find_many.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_list_budget_paginated_returns_metadata(client_and_mocks):
+    client, _, mock_table = client_and_mocks
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_id="admin_user",
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+    )
+    mock_table.count = AsyncMock(return_value=2)
+    mock_table.find_many = AsyncMock(
+        return_value=[{"budget_id": "budget_2"}, {"budget_id": "budget_1"}]
+    )
+
+    resp = client.get("/budget/list?return_paginated=true&page=1&page_size=50")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+
+    assert body["budgets"] == [{"budget_id": "budget_2"}, {"budget_id": "budget_1"}]
+    assert body["total"] == 2
+    assert body["page"] == 1
+    assert body["page_size"] == 50
+    assert body["total_pages"] == 1
+
+
+@pytest.mark.asyncio
+async def test_list_budget_paginated_applies_search_and_sort(client_and_mocks):
+    client, _, mock_table = client_and_mocks
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_id="admin_user",
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+    )
+    mock_table.count = AsyncMock(return_value=1)
+    mock_table.find_many = AsyncMock(return_value=[{"budget_id": "abc-budget"}])
+
+    resp = client.get(
+        "/budget/list?return_paginated=true&page=2&page_size=10&search=abc&sort_by=budget_id&sort_order=asc"
+    )
+    assert resp.status_code == 200, resp.text
+
+    expected_where = {"budget_id": {"contains": "abc", "mode": "insensitive"}}
+    mock_table.count.assert_awaited_once_with(where=expected_where)
+    mock_table.find_many.assert_awaited_once_with(
+        where=expected_where,
+        order=[{"budget_id": "asc"}],
+        skip=10,
+        take=10,
+    )
+
+
+@pytest.mark.asyncio
+async def test_list_budget_paginated_invalid_sort_by_returns_400(client_and_mocks):
+    client, _, mock_table = client_and_mocks
+
+    app.dependency_overrides[ps.user_api_key_auth] = lambda: UserAPIKeyAuth(
+        user_id="admin_user",
+        user_role=LitellmUserRoles.PROXY_ADMIN,
+    )
+
+    resp = client.get("/budget/list?return_paginated=true&sort_by=invalid_field")
+    assert resp.status_code == 400, resp.text
+    assert "Invalid sort_by value" in str(resp.json()["detail"])
+
+
+@pytest.mark.asyncio
+async def test_list_budget_admin_only(client_and_mocks):
+    client, _, _ = client_and_mocks
+
+    # Fixture default is INTERNAL_USER. Keep it and verify access is rejected.
+    resp = client.get("/budget/list?return_paginated=true")
+    assert resp.status_code == 400, resp.text
+    assert "Not allowed to access this route" in str(resp.json()["detail"])

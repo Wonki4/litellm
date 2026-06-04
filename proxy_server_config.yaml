@@ -204,9 +204,12 @@ router_settings:
   enable_pre_call_checks: true
   model_group_alias: {"my-special-fake-model-alias-name": "fake-openai-endpoint-3"} 
 
-general_settings: 
+general_settings:
   master_key: sk-1234 # [OPTIONAL] Use to enforce auth on proxy. See - https://docs.litellm.ai/docs/proxy/virtual_keys
   store_model_in_db: True
+  # Identify the end-user from the emp-no header forwarded by the gateway, so
+  # keyless trusted-system requests are still tracked/budgeted per employee.
+  user_header_name: "emp-no"
   proxy_budget_rescheduler_min_time: 60
   proxy_budget_rescheduler_max_time: 64
   proxy_batch_write_at: 1

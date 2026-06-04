@@ -9,17 +9,15 @@ interface BudgetModalProps {
   isModalVisible: boolean;
   accessToken: string | null;
   setIsModalVisible: React.Dispatch<React.SetStateAction<boolean>>;
-  setBudgetList: React.Dispatch<React.SetStateAction<any[]>>;
   existingBudget: budgetItem;
-  handleUpdateCall: () => void;
+  onBudgetChanged: () => void;
 }
 const EditBudgetModal: React.FC<BudgetModalProps> = ({
   isModalVisible,
   accessToken,
   setIsModalVisible,
-  setBudgetList,
   existingBudget,
-  handleUpdateCall,
+  onBudgetChanged,
 }) => {
   console.log("existingBudget", existingBudget);
   const [form] = Form.useForm();
@@ -45,11 +43,10 @@ const EditBudgetModal: React.FC<BudgetModalProps> = ({
     try {
       NotificationsManager.info("Making API Call");
       setIsModalVisible(true);
-      const response = await budgetUpdateCall(accessToken, formValues);
-      setBudgetList((prevData) => (prevData ? [...prevData, response] : [response])); // Check if prevData is null
+      await budgetUpdateCall(accessToken, formValues);
       NotificationsManager.success("Budget Updated");
       form.resetFields();
-      handleUpdateCall();
+      onBudgetChanged();
     } catch (error) {
       console.error("Error creating the key:", error);
       NotificationsManager.fromBackend(`Error creating the key: ${error}`);
