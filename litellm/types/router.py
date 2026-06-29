@@ -774,6 +774,17 @@ OptionalPreCallChecks = List[
 ]
 
 
+class PrefixAffinityConfig(TypedDict, total=False):
+    """Config for the prefix-affinity deployment filter (see prefix_affinity_check.py)."""
+
+    ttl_seconds: int  # affinity entry TTL; align to provider prompt-cache TTL (default 300 = Anthropic 5 min)
+    prefix_strategy: str  # "cache_control" (default) | "leading_slice"
+    leading_slice_messages: (
+        int  # messages counted as the stable prefix for "leading_slice" (default 2)
+    )
+    min_prefix_tokens: int  # below this, no affinity is applied (default 1024)
+
+
 class LiteLLM_RouterFileObject(TypedDict, total=False):
     """
     Tracking the litellm params hash, used for mapping the file id to the right model
