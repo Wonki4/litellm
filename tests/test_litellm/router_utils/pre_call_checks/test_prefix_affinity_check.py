@@ -242,3 +242,63 @@ async def test_filter_never_raises(monkeypatch):
     deployments = [_deployment("a"), _deployment("b")]
     out = await check.async_filter_deployments("gpt", deployments, _MSGS)
     assert out == deployments  # returns input, no raise
+
+
+import litellm
+
+
+def _router(**kwargs):
+    return litellm.Router(
+        model_list=[
+            {
+                "model_name": "gpt",
+                "litellm_params": {"model": "openai/gpt-4o", "api_key": "sk-x"},
+                "model_info": {"id": "a"},
+            },
+            {
+                "model_name": "gpt",
+                "litellm_params": {"model": "openai/gpt-4o", "api_key": "sk-y"},
+                "model_info": {"id": "b"},
+            },
+        ],
+        **kwargs,
+    )
+
+
+def test_get_valid_args_includes_prefix_affinity_config():
+    # guarantees config.yaml router_settings.prefix_affinity_config is accepted by the proxy
+    assert "prefix_affinity_config" in litellm.Router.get_valid_args()
+
+
+def test_router_registers_prefix_affinity_callback():
+    router = _router(
+        optional_pre_call_checks=["prefix_affinity"],
+        prefix_affinity_config={
+            "prefix_strategy": "leading_slice",
+            "min_prefix_tokens": 0,
+        },
+    )
+    assert any(
+        isinstance(cb, PrefixAffinityDeploymentCheck)
+        for cb in (router.optional_callbacks or [])
+    )
+
+
+@pytest.mark.asyncio
+async def test_registered_callback_filters_by_prefix():
+    router = _router(
+        optional_pre_call_checks=["prefix_affinity"],
+        prefix_affinity_config={
+            "prefix_strategy": "leading_slice",
+            "leading_slice_messages": 2,
+            "min_prefix_tokens": 0,
+        },
+    )
+    cb = next(
+        c
+        for c in router.optional_callbacks
+        if isinstance(c, PrefixAffinityDeploymentCheck)
+    )
+    out = await cb.async_filter_deployments("gpt", router.model_list, _MSGS)
+    assert len(out) == 1
+    assert out[0]["model_info"]["id"] in {"a", "b"}

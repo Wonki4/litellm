@@ -125,6 +125,9 @@ from litellm.router_utils.pre_call_checks.deployment_affinity_check import (
 from litellm.router_utils.pre_call_checks.model_rate_limit_check import (
     ModelRateLimitingCheck,
 )
+from litellm.router_utils.pre_call_checks.prefix_affinity_check import (
+    PrefixAffinityDeploymentCheck,
+)
 from litellm.router_utils.pre_call_checks.prompt_caching_deployment_check import (
     PromptCachingDeploymentCheck,
 )
@@ -154,6 +157,7 @@ from litellm.types.router import (
     MockRouterTestingParams,
     ModelGroupInfo,
     OptionalPreCallChecks,
+    PrefixAffinityConfig,
     RetryPolicy,
     RouterCacheEnum,
     RouterGeneralSettings,
@@ -327,6 +331,7 @@ class Router:
         ] = RouterGeneralSettings(),
         deployment_affinity_ttl_seconds: int = 3600,
         model_group_affinity_config: Optional[Dict[str, List[str]]] = None,
+        prefix_affinity_config: Optional[PrefixAffinityConfig] = None,
         ignore_invalid_deployments: bool = False,
         enable_health_check_routing: bool = False,
         health_check_staleness_threshold: Optional[int] = None,
@@ -701,6 +706,9 @@ class Router:
         )
         self.model_group_affinity_config: Optional[Dict[str, List[str]]] = (
             model_group_affinity_config
+        )
+        self.prefix_affinity_config: Optional[PrefixAffinityConfig] = (
+            prefix_affinity_config
         )
 
         self.allowed_fails_policy: Optional[AllowedFailsPolicy] = None
@@ -1752,6 +1760,10 @@ class Router:
                 continue
             if pre_call_check == "prompt_caching":
                 _callback = PromptCachingDeploymentCheck(cache=self.cache)
+            elif pre_call_check == "prefix_affinity":
+                _callback = PrefixAffinityDeploymentCheck(
+                    cache=self.cache, config=self.prefix_affinity_config or {}
+                )
             elif pre_call_check == "router_budget_limiting":
                 _callback = RouterBudgetLimiting(
                     dual_cache=self.cache,
