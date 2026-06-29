@@ -5,7 +5,11 @@ import pytest
 
 sys.path.insert(0, os.path.abspath("../.."))
 
+import litellm
+import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
+from litellm.caching.dual_cache import DualCache
 from litellm.router_utils.pre_call_checks.prefix_affinity_check import (
+    PrefixAffinityDeploymentCheck,
     compute_prefix_key,
     select_deployment_hrw,
 )
@@ -35,8 +39,6 @@ def _deployment(model_id: str) -> dict:
 
 def test_compute_prefix_key_cache_control_stable_across_tail(monkeypatch):
     """Same cache_control prefix + different trailing user message -> same key."""
-    import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
-
     monkeypatch.setattr(mod, "is_prompt_caching_valid_prompt", lambda **kw: True)
     cfg = {"prefix_strategy": "cache_control"}
     msgs_a = CACHE_CONTROL_MESSAGES
@@ -50,8 +52,6 @@ def test_compute_prefix_key_cache_control_stable_across_tail(monkeypatch):
 
 
 def test_compute_prefix_key_no_marker_returns_none(monkeypatch):
-    import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
-
     monkeypatch.setattr(mod, "is_prompt_caching_valid_prompt", lambda **kw: True)
     msgs = [{"role": "user", "content": "no cache_control here"}]
     assert (
@@ -62,8 +62,6 @@ def test_compute_prefix_key_no_marker_returns_none(monkeypatch):
 
 def test_compute_prefix_key_leading_slice(monkeypatch):
     """leading_slice keys on the first N messages; different tail -> same key."""
-    import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
-
     monkeypatch.setattr(mod, "token_counter", lambda **kw: 2000)
     cfg = {
         "prefix_strategy": "leading_slice",
@@ -81,8 +79,6 @@ def test_compute_prefix_key_leading_slice(monkeypatch):
 
 
 def test_compute_prefix_key_below_threshold_returns_none(monkeypatch):
-    import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
-
     monkeypatch.setattr(mod, "token_counter", lambda **kw: 100)
     cfg = {"prefix_strategy": "leading_slice", "min_prefix_tokens": 1024}
     msgs = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
@@ -120,12 +116,6 @@ def test_select_deployment_hrw_stable_when_other_removed():
     # remove the PICKED deployment -> it remaps to a different one
     assert select_deployment_hrw("key-1", remaining)["model_info"]["id"] != picked
 
-
-from litellm.caching.dual_cache import DualCache
-from litellm.router_utils.pre_call_checks.prefix_affinity_check import (
-    PrefixAffinityDeploymentCheck,
-    compute_prefix_key,
-)
 
 # leading_slice + min_prefix_tokens=0 avoids needing 1024-token fixtures
 _CFG = {
@@ -232,8 +222,6 @@ async def test_filter_passthrough_on_trivial_inputs():
 
 @pytest.mark.asyncio
 async def test_filter_never_raises(monkeypatch):
-    import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
-
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
@@ -242,9 +230,6 @@ async def test_filter_never_raises(monkeypatch):
     deployments = [_deployment("a"), _deployment("b")]
     out = await check.async_filter_deployments("gpt", deployments, _MSGS)
     assert out == deployments  # returns input, no raise
-
-
-import litellm
 
 
 def _router(**kwargs):
