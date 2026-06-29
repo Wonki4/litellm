@@ -11,11 +11,15 @@ Mutually exclusive with the built-in "prompt_caching" check.
 
 import hashlib
 import json
-from typing import List, Optional
+from typing import List, Optional, cast
 
+from litellm import verbose_logger
+from litellm.caching.dual_cache import DualCache
+from litellm.integrations.custom_logger import CustomLogger, Span
 from litellm.router_utils.prompt_caching_cache import PromptCachingCache
 from litellm.types.llms.openai import AllMessageValues
 from litellm.types.router import PrefixAffinityConfig
+from litellm.types.utils import CallTypes, StandardLoggingPayload
 from litellm.utils import is_prompt_caching_valid_prompt, token_counter
 
 DEFAULT_TTL_SECONDS = 300
@@ -78,3 +82,87 @@ def select_deployment_hrw(
             best_score = score
             best = deployment
     return best
+
+
+class PrefixAffinityDeploymentCheck(CustomLogger):
+    """Pre-call deployment filter: route a request to the deployment that already
+    holds the provider prompt cache for its prefix; otherwise place it
+    deterministically via HRW. Reuses the Router's healthy-deployment list, so a
+    saturated deployment (already filtered out upstream) is skipped automatically."""
+
+    def __init__(self, cache: DualCache, config: Optional[PrefixAffinityConfig] = None):
+        self.cache = cache
+        self.config: PrefixAffinityConfig = config or {}
+
+    def _cache_key(self, prefix_key: str) -> str:
+        return f"deployment:{prefix_key}:prefix_affinity"
+
+    async def async_filter_deployments(
+        self,
+        model: str,
+        healthy_deployments: List,
+        messages: Optional[List[AllMessageValues]],
+        request_kwargs: Optional[dict] = None,
+        parent_otel_span: Optional[Span] = None,
+    ) -> List[dict]:
+        try:
+            if messages is None or len(healthy_deployments) <= 1:
+                return healthy_deployments
+
+            prefix_key = compute_prefix_key(messages, model, self.config)
+            if prefix_key is None:
+                return healthy_deployments
+
+            # sticky: route to the previously-cached deployment if still healthy
+            cached = await self.cache.async_get_cache(key=self._cache_key(prefix_key))
+            if isinstance(cached, dict):
+                model_id = cached.get("model_id")
+                if model_id is not None:
+                    for deployment in healthy_deployments:
+                        if deployment["model_info"]["id"] == model_id:
+                            return [deployment]
+
+            # first-touch / fallback: deterministic HRW among healthy deployments
+            chosen = select_deployment_hrw(prefix_key, healthy_deployments)
+            if chosen is not None:
+                return [chosen]
+            return healthy_deployments
+        except Exception as e:
+            verbose_logger.debug(f"PrefixAffinityDeploymentCheck.filter error: {e}")
+            return healthy_deployments
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        try:
+            standard_logging_object: Optional[StandardLoggingPayload] = kwargs.get(
+                "standard_logging_object", None
+            )
+            if standard_logging_object is None:
+                return
+
+            call_type = standard_logging_object["call_type"]
+            if call_type not in (
+                CallTypes.completion.value,
+                CallTypes.acompletion.value,
+                CallTypes.anthropic_messages.value,
+            ):
+                return
+
+            model = standard_logging_object["model"]
+            messages = standard_logging_object["messages"]
+            model_id = standard_logging_object["model_id"]
+            if not isinstance(messages, list) or model_id is None:
+                return
+
+            prefix_key = compute_prefix_key(
+                cast(List[AllMessageValues], messages), model, self.config
+            )
+            if prefix_key is None:
+                return
+
+            ttl = self.config.get("ttl_seconds", DEFAULT_TTL_SECONDS)
+            await self.cache.async_set_cache(
+                self._cache_key(prefix_key), {"model_id": model_id}, ttl=ttl
+            )
+        except Exception as e:
+            verbose_logger.debug(f"PrefixAffinityDeploymentCheck.log error: {e}")
+        return

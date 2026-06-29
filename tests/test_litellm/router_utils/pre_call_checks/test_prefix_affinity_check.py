@@ -119,3 +119,126 @@ def test_select_deployment_hrw_stable_when_other_removed():
     assert select_deployment_hrw("key-1", drop_one)["model_info"]["id"] == picked
     # remove the PICKED deployment -> it remaps to a different one
     assert select_deployment_hrw("key-1", remaining)["model_info"]["id"] != picked
+
+
+from litellm.caching.dual_cache import DualCache
+from litellm.router_utils.pre_call_checks.prefix_affinity_check import (
+    PrefixAffinityDeploymentCheck,
+    compute_prefix_key,
+)
+
+# leading_slice + min_prefix_tokens=0 avoids needing 1024-token fixtures
+_CFG = {
+    "prefix_strategy": "leading_slice",
+    "leading_slice_messages": 2,
+    "min_prefix_tokens": 0,
+}
+_MSGS = [
+    {"role": "system", "content": "S"},
+    {"role": "user", "content": "U"},
+    {"role": "user", "content": "tail"},
+]
+
+
+def _check() -> PrefixAffinityDeploymentCheck:
+    return PrefixAffinityDeploymentCheck(cache=DualCache(), config=_CFG)
+
+
+@pytest.mark.asyncio
+async def test_filter_hrw_when_no_affinity_yet():
+    check = _check()
+    deployments = [_deployment("a"), _deployment("b"), _deployment("c")]
+    out = await check.async_filter_deployments("gpt", deployments, _MSGS)
+    assert len(out) == 1
+    assert out[0]["model_info"]["id"] in {"a", "b", "c"}
+
+
+@pytest.mark.asyncio
+async def test_filter_sticky_overrides_hrw():
+    check = _check()
+    deployments = [_deployment("a"), _deployment("b"), _deployment("c")]
+    key = compute_prefix_key(_MSGS, "gpt", _CFG)
+    await check.cache.async_set_cache(check._cache_key(key), {"model_id": "b"}, ttl=300)
+    out = await check.async_filter_deployments("gpt", deployments, _MSGS)
+    assert out[0]["model_info"]["id"] == "b"
+
+
+@pytest.mark.asyncio
+async def test_filter_falls_back_to_hrw_when_sticky_saturated():
+    check = _check()
+    deployments = [_deployment("a"), _deployment("b"), _deployment("c")]
+    hrw_pick = (await check.async_filter_deployments("gpt", deployments, _MSGS))[0][
+        "model_info"
+    ]["id"]
+    key = compute_prefix_key(_MSGS, "gpt", _CFG)
+    # sticky points to "z" which is NOT in the healthy set -> fall back to HRW
+    await check.cache.async_set_cache(check._cache_key(key), {"model_id": "z"}, ttl=300)
+    out = await check.async_filter_deployments("gpt", deployments, _MSGS)
+    assert out[0]["model_info"]["id"] == hrw_pick
+
+
+@pytest.mark.asyncio
+async def test_success_event_writes_affinity_entry():
+    check = _check()
+    slo = {
+        "call_type": "acompletion",
+        "model": "gpt",
+        "messages": _MSGS,
+        "model_id": "c",
+    }
+    await check.async_log_success_event({"standard_logging_object": slo}, None, 0, 0)
+    key = compute_prefix_key(_MSGS, "gpt", _CFG)
+    assert await check.cache.async_get_cache(key=check._cache_key(key)) == {
+        "model_id": "c"
+    }
+
+
+@pytest.mark.asyncio
+async def test_success_event_uses_configured_ttl(monkeypatch):
+    check = PrefixAffinityDeploymentCheck(
+        cache=DualCache(),
+        config={
+            "prefix_strategy": "leading_slice",
+            "leading_slice_messages": 2,
+            "min_prefix_tokens": 0,
+            "ttl_seconds": 42,
+        },
+    )
+    captured = {}
+
+    async def fake_set(key, value, ttl=None, **kw):
+        captured["ttl"] = ttl
+
+    monkeypatch.setattr(check.cache, "async_set_cache", fake_set)
+    slo = {
+        "call_type": "acompletion",
+        "model": "gpt",
+        "messages": _MSGS,
+        "model_id": "c",
+    }
+    await check.async_log_success_event({"standard_logging_object": slo}, None, 0, 0)
+    assert captured["ttl"] == 42
+
+
+@pytest.mark.asyncio
+async def test_filter_passthrough_on_trivial_inputs():
+    check = _check()
+    deployments = [_deployment("a"), _deployment("b")]
+    assert await check.async_filter_deployments("gpt", deployments, None) == deployments
+    assert await check.async_filter_deployments("gpt", [deployments[0]], _MSGS) == [
+        deployments[0]
+    ]
+
+
+@pytest.mark.asyncio
+async def test_filter_never_raises(monkeypatch):
+    import litellm.router_utils.pre_call_checks.prefix_affinity_check as mod
+
+    def boom(*a, **k):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(mod, "compute_prefix_key", boom)
+    check = _check()
+    deployments = [_deployment("a"), _deployment("b")]
+    out = await check.async_filter_deployments("gpt", deployments, _MSGS)
+    assert out == deployments  # returns input, no raise
